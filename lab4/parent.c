@@ -7,16 +7,18 @@
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <sys/stat.h>
-#include <errno.h>
+#include <semaphore.h>
 
 #define MAX_LEN   4096
 #define THRESHOLD 10
 #define SHM_NAME  "/lab4_shm"
 #define SHM_SIZE  65536
+#define E1 "/l4_e1"
+#define F1 "/l4_f1"
+#define E2 "/l4_e2"
+#define F2 "/l4_f2"
 
 typedef struct {
-    int ready1;
-    int ready2;
     int len1;
     int len2;
     char buf1[MAX_LEN];
@@ -28,17 +30,25 @@ int main(void) {
 
     printf("Файл для child1: ");
     fflush(stdout);
-    if (fgets(file1, sizeof(file1), stdin) == NULL) { perror("fgets"); return 1; }
+    if (fgets(file1, sizeof(file1), stdin) == NULL) {
+        perror("fgets");
+        return 1;
+    }
     file1[strcspn(file1, "\n")] = '\0';
 
     printf("Файл для child2: ");
     fflush(stdout);
-    if (fgets(file2, sizeof(file2), stdin) == NULL) { perror("fgets"); return 1; }
+    if (fgets(file2, sizeof(file2), stdin) == NULL) {
+        perror("fgets");
+        return 1;
+    }
     file2[strcspn(file2, "\n")] = '\0';
 
     int shm_fd = shm_open(SHM_NAME, O_CREAT | O_RDWR, 0666);
-    if (shm_fd < 0) { perror("shm_open"); return 1; }
-
+    if (shm_fd < 0) {
+        perror("shm_open");
+        return 1;
+    }
     if (ftruncate(shm_fd, SHM_SIZE) < 0) {
         perror("ftruncate");
         close(shm_fd);
@@ -56,8 +66,31 @@ int main(void) {
     close(shm_fd);
     memset(shm, 0, sizeof(SharedData));
 
+    sem_unlink(E1);
+    sem_unlink(F1);
+    sem_unlink(E2);
+    sem_unlink(F2);
+
+    sem_t *e1 = sem_open(E1, O_CREAT | O_EXCL, 0666, 1);
+    sem_t *f1 = sem_open(F1, O_CREAT | O_EXCL, 0666, 0);
+    sem_t *e2 = sem_open(E2, O_CREAT | O_EXCL, 0666, 1);
+    sem_t *f2 = sem_open(F2, O_CREAT | O_EXCL, 0666, 0);
+    if (e1 == SEM_FAILED || f1 == SEM_FAILED || e2 == SEM_FAILED || f2 == SEM_FAILED) {
+        perror("sem_open");
+        sem_unlink(E1);
+        sem_unlink(F1);
+        sem_unlink(E2);
+        sem_unlink(F2);
+        munmap(shm, SHM_SIZE);
+        shm_unlink(SHM_NAME);
+        return 1;
+    }
+
     pid_t pid1 = fork();
-    if (pid1 < 0) { perror("fork child1"); return 1; }
+    if (pid1 < 0) {
+        perror("fork child1");
+        return 1;
+    }
     if (pid1 == 0) {
         char *argv[] = {"./child1", file1, NULL};
         char *envp[] = {NULL};
@@ -67,7 +100,10 @@ int main(void) {
     }
 
     pid_t pid2 = fork();
-    if (pid2 < 0) { perror("fork child2"); return 1; }
+    if (pid2 < 0) {
+        perror("fork child2");
+        return 1;
+    }
     if (pid2 == 0) {
         char *argv[] = {"./child2", file2, NULL};
         char *envp[] = {NULL};
@@ -80,34 +116,49 @@ int main(void) {
     char buf[MAX_LEN];
     while (fgets(buf, sizeof(buf), stdin) != NULL) {
         size_t len = strlen(buf);
-        int has_nl = (len > 0 && buf[len - 1] == '\n');
-        if (has_nl) { buf[len - 1] = '\0'; len--; }
+        if (len > 0 && buf[len - 1] == '\n') {
+            buf[len - 1] = '\0';
+            len--;
+        }
 
         if ((int)len > THRESHOLD) {
-            while (shm->ready2 != 0) usleep(1000);
+            sem_wait(e2);
             strncpy(shm->buf2, buf, MAX_LEN - 1);
             shm->buf2[MAX_LEN - 1] = '\0';
             shm->len2 = (int)len;
-            shm->ready2 = 1;
+            sem_post(f2);
         } else {
-            while (shm->ready1 != 0) usleep(1000);
+            sem_wait(e1);
             strncpy(shm->buf1, buf, MAX_LEN - 1);
             shm->buf1[MAX_LEN - 1] = '\0';
             shm->len1 = (int)len;
-            shm->ready1 = 1;
+            sem_post(f1);
         }
     }
 
-    while (shm->ready1 != 0 || shm->ready2 != 0) usleep(1000);
+    sem_wait(e1);
+    shm->len1 = -1;
+    sem_post(f1);
 
-    shm->len1 = -1; shm->ready1 = 1;
-    shm->len2 = -1; shm->ready2 = 1;
+    sem_wait(e2);
+    shm->len2 = -1;
+    sem_post(f2);
 
     int status;
     waitpid(pid1, &status, 0);
     waitpid(pid2, &status, 0);
 
+    sem_close(e1);
+    sem_close(f1);
+    sem_close(e2);
+    sem_close(f2);
+    sem_unlink(E1);
+    sem_unlink(F1);
+    sem_unlink(E2);
+    sem_unlink(F2);
+
     munmap(shm, SHM_SIZE);
     shm_unlink(SHM_NAME);
+
     return 0;
 }
