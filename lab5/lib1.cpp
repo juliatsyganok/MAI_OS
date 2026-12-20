@@ -4,7 +4,8 @@
 extern "C" int PrimeCount(int A, int B) {
     if (A > B) return 0;
     int cnt = 0;
-    for (long long i = (A < 2 ? 2 : A); i <= B; ++i) {
+    long long i = (A < 2 ? 2 : A);
+    for (i; i <= B; ++i) {
         bool ok = true;
         for (long long j = 2; j < i; ++j) {
             if (i % j == 0) {
