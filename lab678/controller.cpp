@@ -57,8 +57,8 @@ class Controller {
                       out.str());
     }
 
-    void printResult(int id, const string& cmd,
-                     const string& result) {
+    void printResult(int id, const string&,
+                 const string& result) {
         if (result == "ERR") {
             cout << "Error:" << id
                  << ": Node is unavailable" << endl;
